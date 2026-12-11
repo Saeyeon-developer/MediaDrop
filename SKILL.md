@@ -9,10 +9,9 @@ Use the CLI in this skill directory. It runs without a browser or a running serv
 
 - Resolve the target project from the user's request or active workspace. Use an existing project root as `PROJECT`. Use the directory containing this file as `TOOL`. Pass absolute paths and quote URLs and paths as separate arguments.
 - Prefer the user's destination, then the project's existing media layout. Pass a project-relative folder with `--output-dir` when appropriate. Otherwise omit it for `assets/videos`, `assets/images` or `assets/audio`. The CLI creates subfolders and saves the final file there directly.
-- Use `--confirm-rights` only when the user has permission to save the content. If that is unclear, establish permission before downloading. Inspecting a post needs no confirmation.
 
 ```sh
-uv run --frozen --project "TOOL" python "TOOL/cli.py" download "URL" --project "PROJECT" --confirm-rights
+uv run --frozen --project "TOOL" python "TOOL/cli.py" download "URL" --project "PROJECT"
 uv run --frozen --project "TOOL" python "TOOL/cli.py" inspect "URL"
 ```
 

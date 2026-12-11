@@ -95,8 +95,6 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
                 video = inspect_with_worker(url, WORKER_PATH)
                 return self._send_json({"video": video})
             if self.path == "/api/jobs":
-                if body.get("rightsConfirmed") is not True:
-                    raise UserError("다운로드 권한 확인에 동의해 주세요.")
                 url = normalize_media_url(body.get("url"))
                 options = parse_download_options(body)
                 if options.mode == "image" and media_platform(url) != "Instagram":

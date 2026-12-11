@@ -41,7 +41,8 @@ def arguments(argv: list[str] | None) -> argparse.Namespace:
     select = save.add_mutually_exclusive_group()
     select.add_argument("--index", type=int, help="Use mediaIndex from inspect")
     select.add_argument("--all", action="store_true", help="Save all matching items from this post")
-    save.add_argument("--confirm-rights", action="store_true", help="Confirm permission to download")
+    # Keep older agent commands working without requiring a confirmation flag.
+    save.add_argument("--confirm-rights", action="store_true", help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
 
@@ -87,8 +88,6 @@ def select_items(args: argparse.Namespace, items: list[dict]) -> list[tuple[dict
 def run(args: argparse.Namespace, files: list[dict]) -> dict:
     url = normalize_media_url(args.url)
     if args.command == "download":
-        if not args.confirm_rights:
-            raise CliError("rights_required", "다운로드 권한 확인 후 --confirm-rights를 지정해 주세요.")
         project = project_directory(args)
         if args.output_dir:
             destination(project, args.output_dir, "video")

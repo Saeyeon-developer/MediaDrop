@@ -5,7 +5,6 @@ const url = $("#video-url");
 const inspect = $("#inspect-button");
 const download = $("#download-button");
 const picker = $("#media-select");
-const rights = $("#rights-confirmed");
 const active = new Set(["queued", "downloading", "postprocessing"]);
 let defaults;
 let items = [];
@@ -66,15 +65,14 @@ function update() {
   inspect.disabled = !!inspecting;
   $("#inspect-button span").textContent = inspecting ? "분석 중" : "링크 분석";
   $("#download-button span").textContent = saving ? "추가 중…" : "다운로드";
-  download.disabled = !media || !rights.checked || !defaults || (!image && !defaults.ffmpegAvailable) || saving;
+  download.disabled = !media || !defaults || (!image && !defaults.ffmpegAvailable) || saving;
 }
 
-function clearMedia(resetRights = true) {
+function clearMedia() {
   inspecting?.abort();
   inspecting = null;
   items = [];
   media = null;
-  if (resetRights) rights.checked = false;
   $("#video-card").hidden = true;
   $("#thumbnail").removeAttribute("src");
   picker.replaceChildren();
@@ -101,8 +99,7 @@ function select(item) {
 
 $("#thumbnail").onerror = () => { $("#thumbnail").hidden = true; };
 picker.onchange = () => select(items[picker.selectedIndex]);
-url.oninput = () => clearMedia();
-rights.onchange = update;
+url.oninput = clearMedia;
 $(".tabs").onchange = update;
 $("#reset").onclick = () => {
   url.value = "";
@@ -121,7 +118,7 @@ $("#paste").onclick = async () => {
 
 $("#inspect-form").onsubmit = async (event) => {
   event.preventDefault();
-  clearMedia(false);
+  clearMedia();
   const controller = new AbortController();
   inspecting = controller;
   update();
@@ -155,7 +152,6 @@ download.onclick = async () => {
       mediaIndex: selected.mediaIndex, mediaId: selected.id,
       mode: mode(), quality: $("#video-quality").value, audioFormat: $("#audio-format").value,
       outputDir: $("#output-dir").value.trim() || defaults.outputDir,
-      rightsConfirmed: rights.checked,
     });
     if (selected === media && items.length === 1) $("#reset").click();
     mergeJob(job);

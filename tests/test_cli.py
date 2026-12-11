@@ -39,16 +39,21 @@ class CliTests(unittest.TestCase):
         return result
 
     def save(self, *args, status=0):
-        return self.invoke("download", URL, "--project", str(self.project), "--confirm-rights", *args, status=status)
+        return self.invoke("download", URL, "--project", str(self.project), *args, status=status)
 
     def test_validation_before_network_or_writes(self):
-        self.assertEqual(self.invoke("download", URL, status=1)["code"], "rights_required")
         self.assertEqual(self.save("--index", "1", "--all", status=2)["code"], "invalid_arguments")
         self.assertEqual(self.invoke("inspect", "https://example.org", status=1)["code"], "media_error")
         for path in ("../outside", str(self.root / "outside")):
             self.assertEqual(self.save("--output-dir", path, status=1)["code"], "invalid_output")
         self.inspect.assert_not_called()
         self.assertFalse((self.root / "outside").exists())
+
+    def test_legacy_confirmation_flag_is_optional(self):
+        self.assertEqual(self.save(status=1), self.save("--confirm-rights", status=1))
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit):
+            cli.main(["download", "--help"])
+        self.assertNotIn("--confirm-rights", output.getvalue())
 
     def test_help_works_with_legacy_terminal_encoding(self):
         buffer = io.BytesIO()

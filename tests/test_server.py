@@ -49,6 +49,7 @@ class ServerApiTests(unittest.TestCase):
             html = response.read().decode("utf-8")
             self.assertIn("MediaDrop", html)
             self.assertIn('id="job-list"', html)
+            self.assertNotIn('id="rights-confirmed"', html)
             self.assertEqual(response.headers["X-Frame-Options"], "DENY")
 
     def test_lists_empty_queue_with_concurrency_metadata(self) -> None:
@@ -78,7 +79,7 @@ class ServerApiTests(unittest.TestCase):
     def test_social_job_api_preserves_selection_and_rejects_invalid_indices(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             body = {"url": "https://x.com/creator/status/123456", "mode": "video", "outputDir": directory,
-                    "mediaIndex": 2, "mediaId": "selected-video", "rightsConfirmed": True}
+                    "mediaIndex": 2, "mediaId": "selected-video"}
             with patch("server.LocalRequestHandler._find_ffmpeg", return_value="ffmpeg"), patch.object(self.server.manager, "_dispatch"):
                 status, payload = self.request_json("/api/jobs", body)
                 self.assertEqual(status, 202)
@@ -92,25 +93,11 @@ class ServerApiTests(unittest.TestCase):
                 invalid.exception.close()
                 self.server.manager.shutdown()
 
-    def test_rejects_cross_origin_and_missing_rights_confirmation(self) -> None:
+    def test_rejects_cross_origin_requests(self) -> None:
         with self.assertRaises(HTTPError) as blocked:
             self.request_json("/api/inspect", {"url": "https://youtu.be/dQw4w9WgXcQ"}, origin="https://evil.example")
         self.assertEqual(blocked.exception.code, 403)
         blocked.exception.close()
-
-        with self.assertRaises(HTTPError) as rights:
-            self.request_json(
-                "/api/jobs",
-                {
-                    "url": "https://youtu.be/dQw4w9WgXcQ",
-                    "mode": "video",
-                    "quality": "1080",
-                    "outputDir": str(Path.cwd()),
-                    "rightsConfirmed": False,
-                },
-            )
-        self.assertEqual(rights.exception.code, 400)
-        rights.exception.close()
 
     def test_retry_endpoint_queues_existing_failed_job_without_request_options(self) -> None:
         new_job = Job(
@@ -128,7 +115,7 @@ class ServerApiTests(unittest.TestCase):
     def test_instagram_images_can_queue_and_retry_without_ffmpeg(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             body = {"url": "https://instagram.com/p/ABC/", "mode": "image", "outputDir": directory,
-                    "mediaIndex": 3, "mediaId": "photo-three", "rightsConfirmed": True}
+                    "mediaIndex": 3, "mediaId": "photo-three"}
             with patch("server.LocalRequestHandler._find_ffmpeg", return_value=None), patch.object(self.server.manager, "_dispatch"):
                 status, payload = self.request_json("/api/jobs", body)
                 self.assertEqual(status, 202)
