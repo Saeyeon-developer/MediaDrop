@@ -1,0 +1,17 @@
+.venv/
+.uv-cache/
+__pycache__/
+*.pyc
+.data/
+.mediadrop/
+.env
+.env.*
+cookies*.txt
+*.part
+*.ytdl
+/assets/videos/
+/assets/images/
+/assets/audio/
+/dist/
+.DS_Store
+Thumbs.db

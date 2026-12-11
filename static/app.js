@@ -1,0 +1,275 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const url = $("#video-url");
+const inspect = $("#inspect-button");
+const download = $("#download-button");
+const picker = $("#media-select");
+const rights = $("#rights-confirmed");
+const active = new Set(["queued", "downloading", "postprocessing"]);
+let defaults;
+let items = [];
+let media;
+let inspecting;
+let saving = false;
+let jobs = [];
+let pollTimer;
+let revision = 0;
+
+function setTheme(dark) {
+  document.documentElement.classList.toggle("dark", dark);
+  $("#theme").setAttribute("aria-label", dark ? "밝은 테마" : "어두운 테마");
+}
+
+setTheme(matchMedia("(prefers-color-scheme: dark)").matches);
+$("#theme").onclick = () => setTheme(!document.documentElement.classList.contains("dark"));
+$("#help").onclick = () => $("#guide").showModal();
+
+async function api(path, body, method = body ? "POST" : "GET", signal) {
+  const response = await fetch("/api/" + path, {
+    method, signal,
+    headers: body ? { "Content-Type": "application/json" } : {},
+    body: JSON.stringify(body),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "요청을 처리하지 못했습니다.");
+  return result;
+}
+
+function notice(message = "") {
+  $("#notice span").textContent = message;
+  $("#notice").hidden = !message;
+}
+$("#notice button").onclick = () => notice();
+
+function duration(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const pad = (n) => String(n).padStart(2, "0");
+  return (hours ? hours + ":" + pad(minutes) : minutes) + ":" + pad(seconds % 60);
+}
+
+function mode() {
+  return media?.type === "image" ? "image" : $('input[name="mode"]:checked').value;
+}
+
+function update() {
+  const image = mode() === "image";
+  $(".settings").classList.toggle("image", image);
+  $(".tabs").hidden = image;
+  $("#image-format").hidden = !image;
+  $("#video-quality-field").hidden = mode() !== "video";
+  $("#audio-format-field").hidden = mode() !== "audio";
+  $("#ffmpeg-state").hidden = !defaults || defaults.ffmpegAvailable || image;
+  $("#paste").hidden = !!url.value;
+  $("#reset").hidden = !url.value;
+  inspect.disabled = !!inspecting;
+  $("#inspect-button span").textContent = inspecting ? "분석 중" : "링크 분석";
+  $("#download-button span").textContent = saving ? "추가 중…" : "다운로드";
+  download.disabled = !media || !rights.checked || !defaults || (!image && !defaults.ffmpegAvailable) || saving;
+}
+
+function clearMedia(resetRights = true) {
+  inspecting?.abort();
+  inspecting = null;
+  items = [];
+  media = null;
+  if (resetRights) rights.checked = false;
+  $("#video-card").hidden = true;
+  $("#thumbnail").removeAttribute("src");
+  picker.replaceChildren();
+  notice();
+  update();
+}
+
+function select(item) {
+  media = item;
+  const photo = item.type === "image";
+  const thumbnail = $("#thumbnail");
+  thumbnail.hidden = !item.thumbnail;
+  if (item.thumbnail) thumbnail.src = item.thumbnail;
+  else thumbnail.removeAttribute("src");
+  $("#video-card").classList.toggle("photo", photo);
+  $("#duration").textContent = photo
+    ? (item.width && item.height ? item.width + " × " + item.height : "이미지")
+    : item.duration ? duration(item.duration) : "영상";
+  $("#video-title").textContent = item.title;
+  $("#video-channel").textContent = [item.platform, item.channel].filter(Boolean).join(" · ");
+  $("#video-card").hidden = false;
+  update();
+}
+
+$("#thumbnail").onerror = () => { $("#thumbnail").hidden = true; };
+picker.onchange = () => select(items[picker.selectedIndex]);
+url.oninput = () => clearMedia();
+rights.onchange = update;
+$(".tabs").onchange = update;
+$("#reset").onclick = () => {
+  url.value = "";
+  clearMedia();
+  url.focus();
+};
+$("#paste").onclick = async () => {
+  try {
+    url.value = (await navigator.clipboard.readText()).trim();
+    clearMedia();
+  } catch {
+    notice("링크 입력란에 직접 붙여넣어 주세요.");
+  }
+  url.focus();
+};
+
+$("#inspect-form").onsubmit = async (event) => {
+  event.preventDefault();
+  clearMedia(false);
+  const controller = new AbortController();
+  inspecting = controller;
+  update();
+  try {
+    const { video } = await api("inspect", { url: url.value }, "POST", controller.signal);
+    if (controller.signal.aborted) return;
+    items = video.items || [video];
+    for (const item of items) {
+      const type = item.type === "image" ? "이미지" : "영상";
+      picker.add(new Option(type + " " + item.mediaIndex + " · " + item.title, item.mediaIndex));
+    }
+    picker.hidden = items.length < 2;
+    select(items[0]);
+  } catch (error) {
+    if (!controller.signal.aborted) notice(error.message);
+  } finally {
+    if (controller === inspecting) inspecting = null;
+    update();
+  }
+};
+
+download.onclick = async () => {
+  if (download.disabled) return;
+  const selected = media;
+  saving = true;
+  notice();
+  update();
+  try {
+    const job = await api("jobs", {
+      url: selected.webpageUrl || url.value, sourceTitle: selected.title,
+      mediaIndex: selected.mediaIndex, mediaId: selected.id,
+      mode: mode(), quality: $("#video-quality").value, audioFormat: $("#audio-format").value,
+      outputDir: $("#output-dir").value.trim() || defaults.outputDir,
+      rightsConfirmed: rights.checked,
+    });
+    if (selected === media && items.length === 1) $("#reset").click();
+    mergeJob(job);
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    saving = false;
+    update();
+  }
+};
+
+function format(label) {
+  if (label === "image-original") return "원본 이미지";
+  if (label === "video-best") return "MP4 · 최고 화질";
+  if (label.startsWith("video-")) return "MP4 · " + label.slice(6);
+  return label.slice(6).toUpperCase();
+}
+
+function statusText(job) {
+  switch (job.status) {
+    case "queued": return job.queuePosition ? "대기 " + job.queuePosition + "번" : "대기 중";
+    case "downloading": return job.percent == null ? "다운로드 중" : Math.round(job.percent) + "%";
+    case "postprocessing": return "변환 중";
+    case "complete": return job.alreadyExisted ? "기존 파일" : "완료";
+    case "failed": return "실패";
+    case "cancelled": return "취소됨";
+  }
+}
+
+function node(tag, content, className = "") {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = content;
+  return element;
+}
+
+function jobRow(job) {
+  const row = node("article", "", "job");
+  const info = node("div", "", "info");
+  const meta = node("p", "");
+  const details = [job.platform, format(job.formatLabel)];
+  if (job.status === "downloading") {
+    if (job.speed) details.push((job.speed / 1048576).toFixed(1) + " MB/s");
+    if (job.eta != null) details.push(duration(job.eta) + " 남음");
+  }
+  meta.append(node("span", statusText(job), job.status === "failed" ? "error" : "status"),
+              " · " + details.filter(Boolean).join(" · "));
+  info.append(node("h3", job.outputName || job.sourceTitle), meta);
+  if (job.status === "downloading") {
+    const progress = document.createElement("progress");
+    progress.max = 100;
+    if (job.percent != null) progress.value = job.percent;
+    progress.setAttribute("aria-label", "다운로드 진행률");
+    info.append(progress);
+  }
+  if (job.error) info.append(node("p", job.error, "error"));
+  row.append(info);
+  if (job.status !== "cancelled") {
+    const button = node("button", active.has(job.status) ? "취소" : job.status === "failed" ? "다시 시도" : "폴더 열기");
+    button.dataset.id = job.id;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        if (job.status === "complete") await api("open-folder", { outputDir: job.outputDir });
+        else if (job.status === "failed") mergeJob(await api("jobs/" + job.id + "/retry", {}));
+        else mergeJob(await api("jobs/" + job.id, undefined, "DELETE"));
+      } catch (error) {
+        notice(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    };
+    row.append(button);
+  }
+  return row;
+}
+
+function renderJobs() {
+  const focusId = document.activeElement?.dataset.id;
+  $("#empty").hidden = !!jobs.length;
+  $("#jobs-summary").textContent = jobs.length ? jobs.length + "개" : "";
+  $("#job-list").replaceChildren(...jobs.map(jobRow));
+  if (focusId) {
+    [...$("#job-list").querySelectorAll("button")].find(button => button.dataset.id === focusId)?.focus({ preventScroll: true });
+  }
+  clearTimeout(pollTimer);
+  if (jobs.some(job => active.has(job.status))) pollTimer = setTimeout(refreshJobs, 800);
+}
+
+function mergeJob(job) {
+  revision++;
+  jobs = [job, ...jobs.filter(existing => existing.id !== job.id)];
+  renderJobs();
+  refreshJobs();
+}
+
+async function refreshJobs() {
+  const current = ++revision;
+  try {
+    const result = await api("jobs");
+    if (current !== revision) return;
+    jobs = result.jobs;
+    renderJobs();
+  } catch (error) {
+    if (current !== revision) return;
+    notice(error.message);
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(refreshJobs, 3000);
+  }
+}
+
+update();
+api("defaults").then(data => {
+  defaults = data;
+  update();
+}).catch(error => notice(error.message));
+refreshJobs();
