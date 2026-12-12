@@ -1,11 +1,12 @@
 <!doctype html>
-<html lang="ko">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
   <title>MediaDrop</title>
   <link rel="stylesheet" href="/styles.css" />
+  <script src="/i18n.js" defer></script>
   <script src="/app.js" defer></script>
 </head>
 <body>
@@ -19,12 +20,19 @@
         </svg>
         MediaDrop
       </h1>
-      <nav aria-label="도구">
-        <button id="help" aria-haspopup="dialog">
+      <nav aria-label="Tools" data-i18n-aria-label="tools">
+        <label class="language">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg>
+          <select id="language" aria-label="Language" data-i18n-aria-label="language" autocomplete="off">
+            <option value="en" lang="en">English</option>
+            <option value="ko" lang="ko">한국어</option>
+          </select>
+        </label>
+        <button id="help" aria-label="Help" data-i18n-aria-label="help" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4.2 2c-1.4 1-1.7 1.3-1.7 2.4M12 16.6v.1"/></svg>
-          사용법
+          <span data-i18n="help">Help</span>
         </button>
-        <button id="theme" aria-label="어두운 테마">
+        <button id="theme" aria-label="Switch to dark mode" data-i18n-aria-label="dark">
           <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg>
           <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
         </button>
@@ -34,8 +42,8 @@
   <main class="wrap">
     <section aria-labelledby="new-title">
       <div class="heading">
-        <h2 id="new-title">새 다운로드</h2>
-        <div class="platforms" aria-label="지원 플랫폼">
+        <h2 id="new-title" data-i18n="newDownload">New download</h2>
+        <div class="platforms" aria-label="Supported platforms" data-i18n-aria-label="platforms">
           <svg viewBox="0 0 24 24" role="img"><title>YouTube</title><rect x="0" y="4" width="24" height="16" rx="5" fill="#f12636"/><path fill="white" d="M10 8.5v7l6-3.5Z"/></svg>
           <svg viewBox="0 0 24 24" role="img"><title>Instagram</title>
             <linearGradient id="ig" x1="0" x2=".8" y1="1" y2="0"><stop stop-color="#ffc34d"/><stop offset=".5" stop-color="#f92b5f"/><stop offset="1" stop-color="#8737d9"/></linearGradient>
@@ -49,71 +57,71 @@
       </div>
 
       <div class="panel">
-        <form id="inspect-form">
+        <form id="inspect-form" novalidate>
           <div class="field link">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m10 13 4-4m-6 1-2 2a4.5 4.5 0 1 0 6 6l2-2m2-2 2-2a4.5 4.5 0 0 0-6-6l-2 2" transform="translate(0 1)"/></svg>
-            <input id="video-url" type="url" autocomplete="off" spellcheck="false" aria-label="영상 또는 게시물 링크" placeholder="영상 또는 게시물 링크를 붙여넣으세요" required />
-            <button type="button" id="paste" aria-label="클립보드에서 붙여넣기" title="붙여넣기">
+            <input id="video-url" type="url" autocomplete="off" spellcheck="false" aria-label="Video or post link" data-i18n-aria-label="link" placeholder="Paste a video or post link" data-i18n-placeholder="pasteHint" required />
+            <button type="button" id="paste" aria-label="Paste from clipboard" data-i18n-aria-label="pasteClipboard" title="Paste" data-i18n-title="paste">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="9" y="3" width="6" height="4" rx="1.3"/></svg>
             </button>
-            <button type="button" id="reset" aria-label="링크 지우기" hidden>×</button>
+            <button type="button" id="reset" aria-label="Clear link" data-i18n-aria-label="clear" hidden>×</button>
           </div>
           <button id="inspect-button" class="primary" type="submit">
-            <span>링크 분석</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+            <span data-i18n="inspect">Analyze link</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
           </button>
         </form>
-        <div id="notice" role="alert" hidden><span></span><button type="button" aria-label="알림 닫기">×</button></div>
+        <div id="notice" role="alert" hidden><span></span><button type="button" aria-label="Dismiss notification" data-i18n-aria-label="dismiss">×</button></div>
 
         <article id="video-card" hidden aria-live="polite">
           <div class="thumb"><img id="thumbnail" alt="" /><span id="duration"></span></div>
           <div class="info">
             <h3 id="video-title"></h3>
             <p id="video-channel"></p>
-            <select id="media-select" aria-label="저장할 항목" hidden></select>
+            <select id="media-select" aria-label="Item to download" data-i18n-aria-label="chooseItem" hidden></select>
           </div>
         </article>
 
         <div class="settings">
           <div>
-            <span class="label" id="format-label">저장 형식</span>
+            <span class="label" id="format-label" data-i18n="format">Format</span>
             <div class="tabs" role="radiogroup" aria-labelledby="format-label">
               <label>
                 <input type="radio" name="mode" value="video" checked />
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="14" height="14" rx="3"/><path d="m16.5 10 5-3v10l-5-3"/></svg>영상
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="14" height="14" rx="3"/><path d="m16.5 10 5-3v10l-5-3"/></svg><span data-i18n="video">Video</span>
               </label>
               <label>
                 <input type="radio" name="mode" value="audio" />
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12"/><ellipse cx="6" cy="17" rx="3" ry="2.6"/><ellipse cx="17" cy="15" rx="3" ry="2.6"/></svg>오디오
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17V5l11-2v12"/><ellipse cx="6" cy="17" rx="3" ry="2.6"/><ellipse cx="17" cy="15" rx="3" ry="2.6"/></svg><span data-i18n="audio">Audio</span>
               </label>
             </div>
-            <div class="field" id="image-format" hidden>원본 이미지</div>
+            <div class="field" id="image-format" hidden data-i18n="original">Original image</div>
           </div>
           <label id="video-quality-field">
-            <span class="label">화질</span>
-            <select id="video-quality"><option value="1080">1080p</option><option value="720">720p</option><option value="best">최고 화질</option></select>
+            <span class="label" data-i18n="quality">Quality</span>
+            <select id="video-quality"><option value="1080">1080p</option><option value="720">720p</option><option value="best" data-i18n="best">Best</option></select>
           </label>
           <label id="audio-format-field" hidden>
-            <span class="label">파일 형식</span>
+            <span class="label" data-i18n="fileType">File type</span>
             <select id="audio-format"><option value="mp3">MP3</option><option value="m4a">M4A</option></select>
           </label>
           <label class="folder">
-            <span class="label">저장 폴더</span>
+            <span class="label" data-i18n="folder">Save to</span>
             <span class="field">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8.5V6a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v1M3 9h18l-1.4 9a2 2 0 0 1-2 1.6H5a2 2 0 0 1-2-2Z"/></svg>
-              <input id="output-dir" type="text" placeholder="기본 다운로드 폴더" autocomplete="off" spellcheck="false" />
+              <input id="output-dir" type="text" placeholder="Default downloads folder" data-i18n-placeholder="defaultFolder" autocomplete="off" spellcheck="false" />
             </span>
           </label>
         </div>
-        <p id="ffmpeg-state" hidden>영상·오디오는 FFmpeg를 설치한 후 저장할 수 있습니다.</p>
+        <p id="ffmpeg-state" hidden data-i18n="ffmpeg">Install FFmpeg to download video or audio.</p>
         <button class="primary" id="download-button" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v3q0 2 2 2h12q2 0 2-2v-3"/></svg>
-          <span>다운로드</span>
+          <span data-i18n="download">Download</span>
         </button>
       </div>
     </section>
 
     <section class="queue" aria-labelledby="queue-title">
-      <div class="heading"><h2 id="queue-title">다운로드 목록</h2><span id="jobs-summary" role="status"></span></div>
+      <div class="heading"><h2 id="queue-title" data-i18n="downloads">Downloads</h2><span id="jobs-summary" role="status"></span></div>
       <div id="empty">
         <svg viewBox="0 0 112 80" aria-hidden="true">
           <ellipse cx="56" cy="71" rx="35" ry="4" fill="currentColor" opacity=".1"/>
@@ -123,16 +131,16 @@
           <path d="M56 21v17m-7-7 7 7 7-7" stroke="var(--accent)" stroke-width="3" transform="rotate(9 56 36)"/>
           <path d="M26 50h18q2 0 3 2l2 4h14l2-4q1-2 3-2h18v12q0 6-6 6H32q-6 0-6-6Z" stroke="currentColor" fill="var(--tint)"/>
         </svg>
-        아직 다운로드한 파일이 없습니다
+        <span data-i18n="empty">No downloads yet</span>
       </div>
       <div id="job-list"></div>
     </section>
   </main>
   <dialog id="guide" aria-labelledby="guide-title">
-    <form method="dialog" class="heading"><h2 id="guide-title">사용법</h2><button aria-label="닫기">×</button></form>
-    <p>YouTube, Instagram, TikTok, X의 공개 게시물 링크를 분석하세요. Instagram 사진은 원본 형식으로 저장됩니다.</p>
-    <p>저장 폴더를 비워 두면 기본 다운로드 폴더를 사용합니다. 다른 위치에 저장하려면 기존 폴더의 전체 경로를 입력하세요.</p>
-    <p>직접 소유하거나 저장 허가를 받은 콘텐츠에만 사용하세요. 로그인 전용 게시물과 라이브는 지원하지 않습니다.</p>
+    <form method="dialog" class="heading"><h2 id="guide-title" data-i18n="help">Help</h2><button aria-label="Close" data-i18n-aria-label="close">×</button></form>
+    <p data-i18n="guideLinks">Paste a public link from YouTube, Instagram, TikTok, or X and select Analyze link. Instagram photos keep their original format.</p>
+    <p data-i18n="guideFolder">Leave the destination blank to use your Downloads folder, or enter the full path to an existing folder.</p>
+    <p data-i18n="guideAccess">Only download content you own or have permission to save. Posts that require sign-in and live streams are unsupported.</p>
   </dialog>
 </body>
 </html>

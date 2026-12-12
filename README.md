@@ -16,7 +16,9 @@ Install [uv](https://docs.astral.sh/uv/) and put [FFmpeg](https://ffmpeg.org/dow
    uv run --frozen python server.py
    ```
 
-3. In the browser, paste a link and select **링크 분석** (Analyze link). Choose an item, format, and quality, then select **다운로드** (Download).
+3. In the browser, paste a link and select **Analyze link**. Choose an item, format, and quality, then select **Download**.
+
+The web app opens in English by default. Use the language menu in the top bar to switch between **English** and **한국어** (Korean). The browser remembers your choice for this local address.
 
 Leave the destination blank to use your Downloads folder, or enter the full path to an existing folder. The app runs up to two downloads at once and queues the rest. Press Ctrl+C in the terminal to stop the server.
 
@@ -80,11 +82,12 @@ The web server listens only on `127.0.0.1`. MediaDrop contacts the source platfo
 
 ## Development
 
-Tests use local fixtures. Install FFmpeg and ffprobe for the conversion tests and Node.js for the JavaScript syntax check.
+Tests use local fixtures. Install FFmpeg and ffprobe for the conversion tests and Node.js for the JavaScript checks.
 
 ```sh
 uv run --frozen python -m unittest discover -s tests -v
 node --check static/app.js
+node --test tests/i18n.test.cjs
 ```
 
 ## License

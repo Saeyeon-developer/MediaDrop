@@ -52,6 +52,18 @@ class ServerApiTests(unittest.TestCase):
             self.assertNotIn('id="rights-confirmed"', html)
             self.assertEqual(response.headers["X-Frame-Options"], "DENY")
 
+    def test_serves_english_ui_with_korean_language_option(self) -> None:
+        with urlopen(self.base + "/", timeout=3) as response:
+            html = response.read().decode("utf-8")
+        self.assertIn('<html lang="en">', html)
+        self.assertIn('id="language"', html)
+        self.assertIn('lang="en">English</option>', html)
+        self.assertIn('lang="ko">한국어</option>', html)
+        self.assertIn('src="/i18n.js"', html)
+        with urlopen(self.base + "/i18n.js", timeout=3) as response:
+            self.assertIn("javascript", response.headers["Content-Type"])
+            self.assertIn("새 다운로드", response.read().decode("utf-8"))
+
     def test_lists_empty_queue_with_concurrency_metadata(self) -> None:
         status, payload = self.request_get_json("/api/jobs")
         self.assertEqual(status, 200)

@@ -175,7 +175,7 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
         return body
 
     def _serve_static(self, path: str) -> None:
-        routes = {"/": "index.html", "/app.js": "app.js", "/styles.css": "styles.css"}
+        routes = {"/": "index.html", "/app.js": "app.js", "/i18n.js": "i18n.js", "/styles.css": "styles.css"}
         filename = routes.get(path)
         if not filename:
             return self._json_error("페이지를 찾을 수 없습니다.", HTTPStatus.NOT_FOUND)

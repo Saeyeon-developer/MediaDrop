@@ -66,6 +66,10 @@ nav, .platforms { display: flex; align-items: center; gap: 14px; }
 nav { gap: 5px; color: var(--sub); }
 nav button { height: 38px; padding: 0 10px; font-size: 14px; gap: 6px; }
 #theme { margin-right: -10px; }
+.language { display: flex; align-items: center; position: relative; }
+.language svg { position: absolute; left: 10px; width: 17px; pointer-events: none; }
+#language { height: 36px; padding: 0 6px 0 32px; width: auto; font-size: 14px; font-weight: 600; border-color: var(--line); }
+#language:hover { border-color: var(--accent); }
 main { padding: 54px 0 64px; }
 .heading { margin-bottom: 18px; }
 .platforms svg { width: 20px; height: 20px; stroke: none; }
@@ -144,6 +148,11 @@ dialog p { margin-top: 14px; line-height: 1.7; color: var(--sub); }
   #video-card { padding: 12px; gap: 12px; }
 }
 @media (max-width: 520px) {
+  .topbar .wrap { gap: 6px; }
+  nav { gap: 2px; }
+  nav button { padding: 0 7px; }
+  #help span { display: none; }
+  #theme { margin-right: -6px; }
   .panel { padding: 16px; }
   #inspect-form { flex-direction: column; align-items: stretch; }
   .link { flex: none; font-size: 14px; padding: 0 9px; gap: 6px; height: 48px; }
@@ -155,7 +164,9 @@ dialog p { margin-top: 14px; line-height: 1.7; color: var(--sub); }
   .platforms { gap: 10px; }
 }
 @media (max-width: 380px) {
-  .tabs svg, .link > svg { display: none; }
+  .tabs svg, .link > svg, .language svg { display: none; }
+  #language { padding-left: 6px; }
+  h1 { font-size: 18px; gap: 6px; }
   select { padding-inline: 6px; }
 }
 @media (prefers-reduced-motion: reduce) {

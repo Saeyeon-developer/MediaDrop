@@ -14,10 +14,32 @@ let saving = false;
 let jobs = [];
 let pollTimer;
 let revision = 0;
+let currentNotice = "";
+const languageMenu = $("#language");
+const languageKey = "mediadrop.language";
+
+function setLanguage(language) {
+  applyLanguage(language);
+  languageMenu.value = document.documentElement.lang;
+  setTheme(document.documentElement.classList.contains("dark"));
+  if (media) renderMediaText();
+  notice(currentNotice);
+  update();
+  renderJobs();
+}
+
+languageMenu.onchange = () => {
+  setLanguage(languageMenu.value);
+  try {
+    localStorage.setItem(languageKey, languageMenu.value);
+  } catch {
+    // Language switching also works when browser storage is disabled.
+  }
+};
 
 function setTheme(dark) {
   document.documentElement.classList.toggle("dark", dark);
-  $("#theme").setAttribute("aria-label", dark ? "밝은 테마" : "어두운 테마");
+  $("#theme").setAttribute("aria-label", t(dark ? "light" : "dark"));
 }
 
 setTheme(matchMedia("(prefers-color-scheme: dark)").matches);
@@ -25,18 +47,25 @@ $("#theme").onclick = () => setTheme(!document.documentElement.classList.contain
 $("#help").onclick = () => $("#guide").showModal();
 
 async function api(path, body, method = body ? "POST" : "GET", signal) {
-  const response = await fetch("/api/" + path, {
-    method, signal,
-    headers: body ? { "Content-Type": "application/json" } : {},
-    body: JSON.stringify(body),
-  });
+  let response;
+  try {
+    response = await fetch("/api/" + path, {
+      method, signal,
+      headers: body ? { "Content-Type": "application/json" } : {},
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new Error("offline");
+  }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "요청을 처리하지 못했습니다.");
+  if (!response.ok) throw new Error(result.error || "requestFailed");
   return result;
 }
 
 function notice(message = "") {
-  $("#notice span").textContent = message;
+  currentNotice = message;
+  $("#notice span").textContent = errorText(message);
   $("#notice").hidden = !message;
 }
 $("#notice button").onclick = () => notice();
@@ -63,8 +92,8 @@ function update() {
   $("#paste").hidden = !!url.value;
   $("#reset").hidden = !url.value;
   inspect.disabled = !!inspecting;
-  $("#inspect-button span").textContent = inspecting ? "분석 중" : "링크 분석";
-  $("#download-button span").textContent = saving ? "추가 중…" : "다운로드";
+  $("#inspect-button span").textContent = t(inspecting ? "analyzing" : "inspect");
+  $("#download-button span").textContent = t(saving ? "adding" : "download");
   download.disabled = !media || !defaults || (!image && !defaults.ffmpegAvailable) || saving;
 }
 
@@ -88,13 +117,31 @@ function select(item) {
   if (item.thumbnail) thumbnail.src = item.thumbnail;
   else thumbnail.removeAttribute("src");
   $("#video-card").classList.toggle("photo", photo);
-  $("#duration").textContent = photo
-    ? (item.width && item.height ? item.width + " × " + item.height : "이미지")
-    : item.duration ? duration(item.duration) : "영상";
-  $("#video-title").textContent = item.title;
-  $("#video-channel").textContent = [item.platform, item.channel].filter(Boolean).join(" · ");
+  renderMediaText();
   $("#video-card").hidden = false;
   update();
+}
+
+// Translate generated placeholders only. Keep source titles and file names intact.
+function mediaTitle(title = "") {
+  if (title === "제목 없음") return t("untitled");
+  return title.replace(/^(\S+) · 이미지 (\d+)$/, (_, author, index) => author + " · " + t("image") + " " + index);
+}
+
+function renderMediaText() {
+  const selected = items.indexOf(media);
+  picker.replaceChildren(...items.map(item => {
+    const type = t(item.type === "image" ? "image" : "video");
+    return new Option(type + " " + item.mediaIndex + " · " + mediaTitle(item.title), item.mediaIndex);
+  }));
+  picker.selectedIndex = selected;
+  picker.hidden = items.length < 2;
+  $("#duration").textContent = media.type === "image"
+    ? (media.width && media.height ? media.width + " × " + media.height : t("image"))
+    : media.duration ? duration(media.duration) : t("video");
+  $("#video-title").textContent = mediaTitle(media.title);
+  const channel = media.channel === "작성자 정보 없음" ? t("unknownCreator") : media.channel;
+  $("#video-channel").textContent = [media.platform, channel].filter(Boolean).join(" · ");
 }
 
 $("#thumbnail").onerror = () => { $("#thumbnail").hidden = true; };
@@ -111,7 +158,7 @@ $("#paste").onclick = async () => {
     url.value = (await navigator.clipboard.readText()).trim();
     clearMedia();
   } catch {
-    notice("링크 입력란에 직접 붙여넣어 주세요.");
+    notice("pasteManually");
   }
   url.focus();
 };
@@ -126,11 +173,6 @@ $("#inspect-form").onsubmit = async (event) => {
     const { video } = await api("inspect", { url: url.value }, "POST", controller.signal);
     if (controller.signal.aborted) return;
     items = video.items || [video];
-    for (const item of items) {
-      const type = item.type === "image" ? "이미지" : "영상";
-      picker.add(new Option(type + " " + item.mediaIndex + " · " + item.title, item.mediaIndex));
-    }
-    picker.hidden = items.length < 2;
     select(items[0]);
   } catch (error) {
     if (!controller.signal.aborted) notice(error.message);
@@ -164,21 +206,17 @@ download.onclick = async () => {
 };
 
 function format(label) {
-  if (label === "image-original") return "원본 이미지";
-  if (label === "video-best") return "MP4 · 최고 화질";
+  if (label === "image-original") return t("original");
+  if (label === "video-best") return "MP4 · " + t("best");
   if (label.startsWith("video-")) return "MP4 · " + label.slice(6);
   return label.slice(6).toUpperCase();
 }
 
 function statusText(job) {
-  switch (job.status) {
-    case "queued": return job.queuePosition ? "대기 " + job.queuePosition + "번" : "대기 중";
-    case "downloading": return job.percent == null ? "다운로드 중" : Math.round(job.percent) + "%";
-    case "postprocessing": return "변환 중";
-    case "complete": return job.alreadyExisted ? "기존 파일" : "완료";
-    case "failed": return "실패";
-    case "cancelled": return "취소됨";
-  }
+  if (job.status === "queued" && job.queuePosition) return t("queuedAt", job.queuePosition);
+  if (job.status === "downloading" && job.percent != null) return Math.round(job.percent) + "%";
+  if (job.status === "complete" && job.alreadyExisted) return t("existing");
+  return t(job.status);
 }
 
 function node(tag, content, className = "") {
@@ -195,22 +233,22 @@ function jobRow(job) {
   const details = [job.platform, format(job.formatLabel)];
   if (job.status === "downloading") {
     if (job.speed) details.push((job.speed / 1048576).toFixed(1) + " MB/s");
-    if (job.eta != null) details.push(duration(job.eta) + " 남음");
+    if (job.eta != null) details.push(t("remaining", duration(job.eta)));
   }
   meta.append(node("span", statusText(job), job.status === "failed" ? "error" : "status"),
               " · " + details.filter(Boolean).join(" · "));
-  info.append(node("h3", job.outputName || job.sourceTitle), meta);
+  info.append(node("h3", job.outputName || mediaTitle(job.sourceTitle)), meta);
   if (job.status === "downloading") {
     const progress = document.createElement("progress");
     progress.max = 100;
     if (job.percent != null) progress.value = job.percent;
-    progress.setAttribute("aria-label", "다운로드 진행률");
+    progress.setAttribute("aria-label", t("progress"));
     info.append(progress);
   }
-  if (job.error) info.append(node("p", job.error, "error"));
+  if (job.error) info.append(node("p", errorText(job.error), "error"));
   row.append(info);
   if (job.status !== "cancelled") {
-    const button = node("button", active.has(job.status) ? "취소" : job.status === "failed" ? "다시 시도" : "폴더 열기");
+    const button = node("button", t(active.has(job.status) ? "cancel" : job.status === "failed" ? "retry" : "openFolder"));
     button.dataset.id = job.id;
     button.onclick = async () => {
       button.disabled = true;
@@ -232,7 +270,7 @@ function jobRow(job) {
 function renderJobs() {
   const focusId = document.activeElement?.dataset.id;
   $("#empty").hidden = !!jobs.length;
-  $("#jobs-summary").textContent = jobs.length ? jobs.length + "개" : "";
+  $("#jobs-summary").textContent = jobs.length ? t("count", jobs.length) : "";
   $("#job-list").replaceChildren(...jobs.map(jobRow));
   if (focusId) {
     [...$("#job-list").querySelectorAll("button")].find(button => button.dataset.id === focusId)?.focus({ preventScroll: true });
@@ -263,7 +301,13 @@ async function refreshJobs() {
   }
 }
 
-update();
+let initialLanguage = "en";
+try {
+  initialLanguage = localStorage.getItem(languageKey) || "en";
+} catch {
+  // Use the default when storage is unavailable.
+}
+setLanguage(initialLanguage);
 api("defaults").then(data => {
   defaults = data;
   update();
