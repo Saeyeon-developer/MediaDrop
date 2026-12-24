@@ -102,6 +102,16 @@ class CliTests(unittest.TestCase):
             self.assertTrue(self.save()["files"][0]["alreadyExisted"])
         self.assertFalse(list(self.project.rglob(STAGING_DIR)))
 
+    def test_reports_missing_qualities_and_engine_state(self):
+        from engine import EngineState
+        from jobs import EngineError
+        self.inspect.return_value = {"items": self.items, "limited": "runtime"}
+        self.assertEqual(self.invoke("inspect", URL)["limited"], "runtime")
+        self.inspect.side_effect = EngineError("failed", EngineState("2026.12.12", True))
+        result = self.invoke("inspect", URL, status=1)
+        self.assertEqual(result["code"], "media_error")
+        self.assertEqual(result["engine"], {"version": "2026.12.12", "checked": True})
+
     def test_all_formats_and_partial_failure(self):
         worker = self.root / "fixture.py"
         worker.write_text(textwrap.dedent("""

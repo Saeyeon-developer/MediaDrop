@@ -7,8 +7,9 @@ import json
 import shutil
 from pathlib import Path
 
+import engine
 from core import DownloadOptions, UserError, normalize_media_url, parse_download_options
-from jobs import JobManager, inspect_with_worker
+from jobs import EngineError, JobManager, inspect_with_worker
 
 
 WORKER = Path(__file__).with_name("worker.py").resolve()
@@ -93,16 +94,18 @@ def run(args: argparse.Namespace, files: list[dict]) -> dict:
             destination(project, args.output_dir, "video")
 
     # Signed thumbnail URLs and tracking parameters do not belong in agent logs.
-    inspection = inspect_with_worker(url, WORKER)
+    inspection = inspect_with_worker(url, WORKER, update_engine=engine.update)
     items = [{key: value for key, value in item.items() if key not in {"thumbnail", "webpageUrl"}}
              for item in inspection["items"]]
+    # Say so when YouTube may offer more qualities than yt-dlp could see.
+    limited = {"limited": inspection["limited"]} if inspection.get("limited") else {}
     if args.command == "inspect":
-        return {"ok": True, "items": items}
+        return {"ok": True, "items": items, **limited}
 
     selected = select_items(args, items)
     if any(opts.mode != "image" for _, opts in selected) and not shutil.which("ffmpeg"):
         raise CliError("ffmpeg_required", "영상과 오디오 저장에는 FFmpeg가 필요합니다.")
-    manager = JobManager(WORKER)
+    manager = JobManager(WORKER, update_engine=engine.update)
     try:
         for item, options in selected:
             folder = destination(project, args.output_dir, options.mode)
@@ -111,7 +114,8 @@ def run(args: argparse.Namespace, files: list[dict]) -> dict:
             while not job.finished.wait(0.5):
                 pass  # Timed waits allow Ctrl+C to interrupt on Windows.
             if job.status != "complete" or not job.output_path:
-                raise CliError("download_failed", job.error or "저장하지 못했습니다.", mediaIndex=options.media_index)
+                known = {"engine": job.engine.public()} if job.engine else {}
+                raise CliError("download_failed", job.error or "저장하지 못했습니다.", mediaIndex=options.media_index, **known)
             path = Path(job.output_path).resolve()
             if path.parent != folder or not path.is_file() or not path.stat().st_size:
                 raise CliError("invalid_file", "완료된 파일을 확인할 수 없습니다.", mediaIndex=options.media_index)
@@ -122,7 +126,7 @@ def run(args: argparse.Namespace, files: list[dict]) -> dict:
             })
     finally:
         manager.shutdown()
-    return {"ok": True, "files": files}
+    return {"ok": True, "files": files, **limited}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -131,6 +135,8 @@ def main(argv: list[str] | None = None) -> int:
         result = run(arguments(argv), files)
     except CliError as error:
         result = {"ok": False, "code": error.code, "error": str(error), **error.details}
+    except EngineError as error:
+        result = {"ok": False, "code": "media_error", "error": str(error), "engine": error.engine.public()}
     except UserError as error:
         result = {"ok": False, "code": "media_error", "error": str(error)}
     except (OSError, RuntimeError, ValueError):

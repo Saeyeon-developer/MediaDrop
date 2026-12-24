@@ -3,13 +3,15 @@ from __future__ import annotations
 import tempfile
 import json
 import textwrap
+import threading
 import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
 
 from core import DownloadOptions, UserError
-from jobs import DuplicateJobError, JobManager
+from engine import EngineState
+from jobs import DuplicateJobError, EngineError, JobManager, inspect_with_worker
 
 
 URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
@@ -174,6 +176,95 @@ class JobManagerTests(unittest.TestCase):
                 manager.retry(original.id)
             manager.shutdown()
             wait_for(retried, {"cancelled"})
+
+    # Fails like an outdated yt-dlp until the version file holds a newer version.
+    OUTDATED_WORKER = """
+        import json, sys
+        from pathlib import Path
+        root = Path(__file__).parent
+        version = (root / 'version').read_text()
+        with (root / 'runs').open('a') as runs: runs.write(version + ' ')
+        if version == 'old 1':
+            print(json.dumps({'event':'error','message':'HTTP Error 403: Forbidden','engine':'1'}))
+        elif version == 'broken 2':
+            print(json.dumps({'event':'error','message':'HTTP Error 403: Forbidden','engine':'2'}))
+        elif sys.argv[1] == '--inspect':
+            print(json.dumps({'event':'inspected','video':{'id':'one'}}))
+        else:
+            config = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))
+            destination = Path(config['output_dir']) / 'saved.mp4'
+            destination.write_bytes(b'video')
+            print(json.dumps({'event':'complete','outputPath':str(destination)}))
+        """
+
+    def updater(self, root: Path, version: str, *, checked: bool = True):
+        def update() -> EngineState:
+            (root / "version").write_text(version)
+            return EngineState(version.split()[1], checked)
+        return update
+
+    def test_failure_updates_engine_and_tries_once_more(self) -> None:
+        cases = (("new 2", "complete", "old 1 new 2 "), ("broken 2", "failed", "old 1 broken 2 "),
+                 ("old 1", "failed", "old 1 "))
+        for after, expected, runs in cases:
+            with self.subTest(after=after), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "version").write_text("old 1")
+                worker = self.make_worker(root, self.OUTDATED_WORKER)
+                manager = JobManager(worker, update_engine=self.updater(root, after))
+                job = manager.start(URL, DownloadOptions("video", "720"), root)
+                self.assertTrue(manager.has_active())
+                self.assertTrue(job.finished.wait(10))
+                self.assertEqual(job.status, expected)
+                self.assertEqual((root / "runs").read_text(), runs)
+                self.assertFalse(job.temp_dir.exists())
+                self.assertFalse(manager.has_active())
+                engine = manager.public(job)["engine"]
+                if expected == "failed":
+                    self.assertIn("403", job.error)
+                    self.assertEqual(engine, {"version": after.split()[1], "checked": True})
+                else:
+                    self.assertIsNone(job.error)
+                    self.assertIsNone(engine)
+
+    def test_cancel_while_updating_does_not_start_again(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "version").write_text("old 1")
+            worker = self.make_worker(root, self.OUTDATED_WORKER)
+            reached, resume = threading.Event(), threading.Event()
+
+            def update() -> EngineState:
+                reached.set()
+                resume.wait(5)
+                return self.updater(root, "new 2")()
+
+            manager = JobManager(worker, update_engine=update)
+            job = manager.start(URL, DownloadOptions("video", "720"), root)
+            self.assertTrue(reached.wait(5))
+            self.assertEqual(job.status, "updating")
+            manager.cancel(job.id)
+            resume.set()
+            deadline = time.time() + 5
+            while manager.has_active() and time.time() < deadline:
+                time.sleep(0.03)
+            self.assertFalse(manager.has_active())
+            self.assertEqual(job.status, "cancelled")
+            self.assertEqual((root / "runs").read_text(), "old 1 ")
+            self.assertFalse((root / "saved.mp4").exists())
+
+    def test_inspection_updates_engine_and_tries_once_more(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "version").write_text("old 1")
+            worker = self.make_worker(root, self.OUTDATED_WORKER)
+            with self.assertRaises(EngineError) as offline:
+                inspect_with_worker(URL, worker, update_engine=self.updater(root, "old 1", checked=False))
+            self.assertEqual(offline.exception.engine, EngineState("1", False))
+            self.assertEqual((root / "runs").read_text(), "old 1 ")
+            video = inspect_with_worker(URL, worker, update_engine=self.updater(root, "new 2"))
+            self.assertEqual(video, {"id": "one"})
+            self.assertEqual((root / "runs").read_text(), "old 1 old 1 new 2 ")
 
     def test_cancel_terminates_worker_and_cleans_staging(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

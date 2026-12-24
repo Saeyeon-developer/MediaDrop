@@ -118,7 +118,8 @@ main { padding: 54px 0 64px; }
 .info p, .job p { color: var(--sub); font-size: 13px; margin-top: 5px; overflow-wrap: anywhere; }
 #media-select { height: 36px; margin-top: 10px; }
 #notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--danger); font-size: 14px; margin-top: 12px; overflow-wrap: anywhere; }
-#ffmpeg-state { color: var(--warning); font-size: 14px; margin: -6px 0 20px; }
+#notice span, .job .error { white-space: pre-line; }
+#ffmpeg-state, #quality-state { color: var(--warning); font-size: 14px; margin: -6px 0 20px; }
 .queue { margin-top: 38px; }
 .queue .heading { justify-content: flex-start; gap: 10px; margin-bottom: 16px; }
 .queue h2 { font-size: 19px; }

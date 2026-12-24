@@ -219,6 +219,17 @@ def friendly_error(message: object) -> str:
     return clean[:400]
 
 
+def may_be_outdated(error: object) -> bool:
+    """Tell whether a newer yt-dlp could fix this failure. The post itself is the cause of others."""
+    if isinstance(error, UserError):
+        return False
+    lowered = str(error or "").lower()
+    return not any(cause in lowered for cause in (
+        "private video", "members-only", "age-restricted", "this live event", "unsupported url",
+        "winerror 10013", "getaddrinfo", "failed to resolve", "no space left",
+    )) and not ("ffmpeg" in lowered and "not found" in lowered)
+
+
 def is_within(child: Path, parent: Path) -> bool:
     try:
         child.resolve().relative_to(parent.resolve())

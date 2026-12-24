@@ -14,5 +14,14 @@ if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
 Write-Host "MediaDrop을 준비하고 있습니다..." -ForegroundColor Cyan
 uv sync --frozen
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# 창 없이 실행한다. 브라우저 탭을 닫으면 스스로 꺼진다.
+if (Get-Command uvw -ErrorAction SilentlyContinue) {
+  $server = Start-Process uvw -ArgumentList "run", "--frozen", "python", "server.py" -PassThru
+  $null = $server.Handle  # 이 줄이 있어야 ExitCode를 읽을 수 있다.
+  if (-not $server.WaitForExit(2000) -or $server.ExitCode -eq 0) { exit 0 }
+}
+
+# 바로 꺼졌다면 오류가 보이도록 이 창에서 다시 실행한다.
 uv run --frozen python server.py
 exit $LASTEXITCODE

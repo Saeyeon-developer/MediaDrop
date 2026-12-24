@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core import DownloadOptions, UserError, build_worker_config
-from worker import _media_entries, _select_media, _validate_media, download, inspect_video
+from worker import QuietLogger, _extraction_options, _media_entries, _select_media, _validate_media, download, inspect_video
 
 
 URL = "https://x.com/i/web/status/123456"
@@ -47,6 +47,34 @@ class WorkerSelectionTests(unittest.TestCase):
         self.assertEqual(summary["platform"], "X")
         self.assertEqual([item["mediaIndex"] for item in summary["items"]], [1, 2])
         self.assertEqual(summary["webpageUrl"], URL)
+
+    def test_reports_missing_qualities_and_the_reason(self) -> None:
+        no_runtime = ("[youtube] No supported JavaScript runtime could be found. YouTube extraction without a "
+                      "JS runtime has been deprecated, and some formats may be missing. See https://example.org")
+        unsolved = "[youtube] abc: n challenge solving failed: Some (or all) formats may be missing. Ensure ..."
+        for warnings, expected in (([], None), (["[youtube] something else"], None), ([unsolved], "formats"),
+                                   ([no_runtime, unsolved], "runtime"), ([unsolved, no_runtime], "runtime")):
+            with self.subTest(warnings=warnings):
+                logger = QuietLogger()
+                for warning in warnings:
+                    logger.warning(warning)
+                self.assertEqual(logger.limited, expected)
+
+    def test_installed_engine_knows_the_javascript_programs(self) -> None:
+        import yt_dlp
+        import yt_dlp_ejs  # noqa: F401  (solves the challenges, comes with yt-dlp[default])
+
+        logger = QuietLogger()
+        with patch.object(logger, "warning") as warning, yt_dlp.YoutubeDL(_extraction_options(logger)) as downloader:
+            self.assertEqual(set(downloader.params["js_runtimes"]), {"deno", "node"})
+        warning.assert_not_called()
+
+    def test_failures_name_the_engine_only_if_an_update_could_help(self) -> None:
+        for message, named in (("HTTP Error 403: Forbidden", True), ("Private video", False)):
+            with self.subTest(message=message), patch("worker._require_yt_dlp", side_effect=RuntimeError(message)), \
+                    patch("worker.engine.current_version", return_value="1.2.3"), patch("worker.emit") as emit:
+                self.assertEqual(inspect_video(URL), 1)
+                self.assertEqual(emit.call_args.kwargs.get("engine"), "1.2.3" if named else None)
 
     def test_preserves_selection_indices_when_photos_are_skipped(self) -> None:
         info = {"_type": "playlist", "entries": [

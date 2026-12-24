@@ -5,16 +5,18 @@ const url = $("#video-url");
 const inspect = $("#inspect-button");
 const download = $("#download-button");
 const picker = $("#media-select");
-const active = new Set(["queued", "downloading", "postprocessing"]);
+const active = new Set(["queued", "downloading", "postprocessing", "updating"]);
 let defaults;
 let items = [];
 let media;
+let limited;
 let inspecting;
 let saving = false;
 let jobs = [];
 let pollTimer;
 let revision = 0;
 let currentNotice = "";
+let currentEngine;
 const languageMenu = $("#language");
 const languageKey = "mediadrop.language";
 
@@ -23,7 +25,8 @@ function setLanguage(language) {
   languageMenu.value = document.documentElement.lang;
   setTheme(document.documentElement.classList.contains("dark"));
   if (media) renderMediaText();
-  notice(currentNotice);
+  notice(currentNotice, currentEngine);
+  showEngineVersion();
   update();
   renderJobs();
 }
@@ -44,7 +47,10 @@ function setTheme(dark) {
 
 setTheme(matchMedia("(prefers-color-scheme: dark)").matches);
 $("#theme").onclick = () => setTheme(!document.documentElement.classList.contains("dark"));
-$("#help").onclick = () => $("#guide").showModal();
+$("#help").onclick = () => {
+  $("#guide").showModal();
+  loadDefaults();  // An update may have finished since the page was opened.
+};
 
 async function api(path, body, method = body ? "POST" : "GET", signal) {
   let response;
@@ -59,13 +65,19 @@ async function api(path, body, method = body ? "POST" : "GET", signal) {
     throw new Error("offline");
   }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "requestFailed");
+  if (!response.ok) throw Object.assign(new Error(result.error || "requestFailed"), { engine: result.engine });
   return result;
 }
 
-function notice(message = "") {
+function withEngine(message, engine) {
+  const hint = engine && t(engine.checked ? "engineLatest" : "engineUnchecked", engine.version);
+  return [errorText(message), hint].filter(Boolean).join("\n");
+}
+
+function notice(message = "", engine) {
   currentNotice = message;
-  $("#notice span").textContent = errorText(message);
+  currentEngine = engine;
+  $("#notice span").textContent = withEngine(message, engine);
   $("#notice").hidden = !message;
 }
 $("#notice button").onclick = () => notice();
@@ -89,6 +101,8 @@ function update() {
   $("#video-quality-field").hidden = mode() !== "video";
   $("#audio-format-field").hidden = mode() !== "audio";
   $("#ffmpeg-state").hidden = !defaults || defaults.ffmpegAvailable || image;
+  $("#quality-state").hidden = !limited || mode() !== "video";
+  $("#quality-state").textContent = limited ? t(limited === "runtime" ? "limitedRuntime" : "limitedFormats") : "";
   $("#paste").hidden = !!url.value;
   $("#reset").hidden = !url.value;
   inspect.disabled = !!inspecting;
@@ -102,6 +116,7 @@ function clearMedia() {
   inspecting = null;
   items = [];
   media = null;
+  limited = null;
   $("#video-card").hidden = true;
   $("#thumbnail").removeAttribute("src");
   picker.replaceChildren();
@@ -173,9 +188,10 @@ $("#inspect-form").onsubmit = async (event) => {
     const { video } = await api("inspect", { url: url.value }, "POST", controller.signal);
     if (controller.signal.aborted) return;
     items = video.items || [video];
+    limited = video.limited;
     select(items[0]);
   } catch (error) {
-    if (!controller.signal.aborted) notice(error.message);
+    if (!controller.signal.aborted) notice(error.message, error.engine);
   } finally {
     if (controller === inspecting) inspecting = null;
     update();
@@ -245,7 +261,7 @@ function jobRow(job) {
     progress.setAttribute("aria-label", t("progress"));
     info.append(progress);
   }
-  if (job.error) info.append(node("p", errorText(job.error), "error"));
+  if (job.error) info.append(node("p", withEngine(job.error, job.engine), "error"));
   row.append(info);
   if (job.status !== "cancelled") {
     const button = node("button", t(active.has(job.status) ? "cancel" : job.status === "failed" ? "retry" : "openFolder"));
@@ -301,6 +317,20 @@ async function refreshJobs() {
   }
 }
 
+function showEngineVersion() {
+  $("#engine-version").textContent = defaults ? t("engineVersion", defaults.engineVersion) : "";
+}
+
+async function loadDefaults() {
+  try {
+    defaults = await api("defaults");
+    showEngineVersion();
+    update();
+  } catch (error) {
+    notice(error.message);
+  }
+}
+
 let initialLanguage = "en";
 try {
   initialLanguage = localStorage.getItem(languageKey) || "en";
@@ -308,8 +338,20 @@ try {
   // Use the default when storage is unavailable.
 }
 setLanguage(initialLanguage);
-api("defaults").then(data => {
-  defaults = data;
-  update();
-}).catch(error => notice(error.message));
+loadDefaults();
 refreshJobs();
+
+// This connection lasts as long as the tab. Closing the tab breaks it, and MediaDrop stops.
+let offlineTimer;
+const alive = new EventSource("/api/alive");
+alive.onopen = () => {
+  clearTimeout(offlineTimer);
+  offlineTimer = null;
+  if (currentNotice !== "offline") return;
+  notice();
+  loadDefaults();
+  refreshJobs();
+};
+alive.onerror = () => {
+  offlineTimer ??= setTimeout(() => notice("offline"), 4000);
+};

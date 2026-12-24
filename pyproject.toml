@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Local video, audio and image downloader with a web UI and JSON CLI"
 requires-python = ">=3.11"
 dependencies = [
-  "yt-dlp>=2025.1.1",
+  "yt-dlp[default]>=2025.11.12",
 ]
 
 [tool.uv]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import socket
 import tempfile
 import threading
 import unittest
@@ -9,9 +10,10 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from jobs import Job, JobManager
+from engine import EngineState
+from jobs import EngineError, Job, JobManager
 from core import DownloadOptions
-from server import LocalDownloaderServer
+from server import AlreadyRunning, LocalDownloaderServer, create_server
 
 
 class ServerApiTests(unittest.TestCase):
@@ -104,6 +106,54 @@ class ServerApiTests(unittest.TestCase):
                 self.assertEqual(invalid.exception.code, 400)
                 invalid.exception.close()
                 self.server.manager.shutdown()
+
+    def test_inspection_failure_tells_what_is_known_about_updates(self) -> None:
+        failure = EngineError("failed", EngineState("2026.12.12", True))
+        with patch("server.inspect_with_worker", side_effect=failure), self.assertRaises(HTTPError) as failed:
+            self.request_json("/api/inspect", {"url": "https://youtu.be/dQw4w9WgXcQ"})
+        self.assertEqual(json.loads(failed.exception.read()),
+                         {"error": "failed", "engine": {"version": "2026.12.12", "checked": True}})
+        failed.exception.close()
+
+    def watch(self, **waits) -> threading.Thread:
+        watcher = threading.Thread(target=self.server.stop_when_unused, kwargs=waits, daemon=True)
+        watcher.start()
+        return watcher
+
+    def test_stops_only_after_tabs_are_closed_and_downloads_done(self) -> None:
+        with patch.object(self.server.manager, "has_active", return_value=True) as active:
+            watcher = self.watch(first_wait=None, wait=0.6)
+            watcher.join(1)
+            self.assertTrue(watcher.is_alive(), "stopped before the first tab was open")
+            page = urlopen(self.base + "/api/alive", timeout=3)
+            page.readline()
+            active.return_value = False
+            watcher.join(1.5)
+            self.assertTrue(watcher.is_alive(), "stopped while a tab was open")
+            active.return_value = True
+            page.close()
+            watcher.join(3)
+            self.assertTrue(watcher.is_alive(), "stopped during a download")
+            active.return_value = False
+            watcher.join(5)
+            self.assertFalse(watcher.is_alive(), "still running without a tab or a download")
+
+    def test_stops_if_no_tab_ever_opens(self) -> None:
+        watcher = self.watch(first_wait=0.5)
+        watcher.join(5)
+        self.assertFalse(watcher.is_alive())
+
+    def test_second_start_finds_the_running_server(self) -> None:
+        with self.assertRaises(AlreadyRunning) as running:
+            create_server(self.server.server_port)
+        self.assertEqual(running.exception.port, self.server.server_port)
+
+    def test_port_of_another_program_is_skipped(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as other, patch("server.is_mediadrop", return_value=False):
+            port = other.getsockname()[1]
+            server = create_server(port)
+            self.addCleanup(server.server_close)
+            self.assertGreater(server.server_port, port)
 
     def test_rejects_cross_origin_requests(self) -> None:
         with self.assertRaises(HTTPError) as blocked:

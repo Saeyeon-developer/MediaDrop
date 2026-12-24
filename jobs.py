@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Deque
 
+from engine import EngineState, is_newer
 from core import (
     STAGING_DIR,
     DownloadOptions,
@@ -26,7 +27,7 @@ from core import (
 )
 
 
-ACTIVE_STATES = {"queued", "downloading", "postprocessing"}
+ACTIVE_STATES = {"queued", "downloading", "postprocessing", "updating"}
 FINAL_STATES = {"complete", "failed", "cancelled"}
 
 
@@ -38,6 +39,14 @@ class BusyError(UserError):
 
 class DuplicateJobError(UserError):
     pass
+
+
+class EngineError(UserError):
+    """A failure that a newer yt-dlp might have fixed, with what is known about updates."""
+
+    def __init__(self, message: str, engine: EngineState):
+        super().__init__(message)
+        self.engine = engine
 
 
 @dataclass
@@ -57,6 +66,8 @@ class Job:
     output_path: str | None = None
     already_existed: bool = False
     error: str | None = None
+    failed_engine: str | None = None
+    engine: EngineState | None = None
     cancel_requested: bool = False
     process: subprocess.Popen[str] | None = field(default=None, repr=False)
     finished: threading.Event = field(default_factory=threading.Event, repr=False)
@@ -77,6 +88,7 @@ class Job:
             "outputName": self.output_name,
             "alreadyExisted": self.already_existed,
             "error": self.error,
+            "engine": self.engine.public() if self.engine and self.status == "failed" else None,
         }
 
 
@@ -97,7 +109,30 @@ def _utf8_subprocess_env() -> dict[str, str]:
     return env
 
 
-def inspect_with_worker(url: str, worker_path: Path, *, timeout: int = 45) -> dict[str, object]:
+def inspect_with_worker(
+    url: str,
+    worker_path: Path,
+    *,
+    timeout: int = 45,
+    update_engine: Callable[[], EngineState] | None = None,
+) -> dict[str, object]:
+    """List the media behind a link. If that fails, update yt-dlp and try once more."""
+    payload = _run_inspection(url, worker_path, timeout)
+    used = payload.get("engine")
+    state = None
+    if used and update_engine:
+        state = update_engine()
+        if is_newer(state.version, used):
+            payload = _run_inspection(url, worker_path, timeout)
+    if payload.get("event") == "inspected" and isinstance(payload.get("video"), dict):
+        return payload["video"]  # type: ignore[return-value]
+    message = friendly_error(payload.get("message"))
+    if state and payload.get("engine"):
+        raise EngineError(message, state)
+    raise UserError(message)
+
+
+def _run_inspection(url: str, worker_path: Path, timeout: int) -> dict[str, object]:
     command = [sys.executable, str(worker_path), "--inspect", url]
     try:
         result = subprocess.run(
@@ -116,7 +151,7 @@ def inspect_with_worker(url: str, worker_path: Path, *, timeout: int = 45) -> di
     except OSError as error:
         raise UserError("다운로드 엔진을 실행하지 못했습니다.") from error
 
-    payload: dict[str, object] | None = None
+    payload: dict[str, object] = {"event": "error", "message": result.stderr}
     for line in result.stdout.splitlines():
         try:
             candidate = json.loads(line)
@@ -124,10 +159,7 @@ def inspect_with_worker(url: str, worker_path: Path, *, timeout: int = 45) -> di
                 payload = candidate
         except json.JSONDecodeError:
             continue
-    if payload and payload.get("event") == "inspected" and isinstance(payload.get("video"), dict):
-        return payload["video"]  # type: ignore[return-value]
-    message = payload.get("message") if payload else result.stderr
-    raise UserError(friendly_error(message))
+    return payload
 
 
 class JobManager:
@@ -137,12 +169,14 @@ class JobManager:
         *,
         popen_factory: Callable[..., subprocess.Popen[str]] = subprocess.Popen,
         max_concurrent: int = 2,
+        update_engine: Callable[[], EngineState] | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise ValueError("max_concurrent must be at least 1")
         self.worker_path = worker_path.resolve()
         self.popen_factory = popen_factory
         self.max_concurrent = max_concurrent
+        self.update_engine = update_engine
         self.jobs: dict[str, Job] = {}
         self.lock = threading.RLock()
         self._pending: Deque[str] = deque()
@@ -175,19 +209,6 @@ class JobManager:
             temp_dir = (staging_root / job_id).resolve()
             if temp_dir.parent != staging_root:
                 raise UserError("안전한 임시 폴더를 만들지 못했습니다.")
-            temp_dir.mkdir(parents=True, exist_ok=False)
-            config = build_worker_config(
-                url=normalized_url,
-                options=options,
-                output_dir=output_dir,
-                temp_dir=temp_dir,
-            )
-            config_path = temp_dir / "job.json"
-            try:
-                config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
-            except OSError:
-                shutil.rmtree(temp_dir, ignore_errors=True)
-                raise
             job = Job(
                 id=job_id,
                 output_dir=output_dir,
@@ -197,6 +218,7 @@ class JobManager:
                 format_label=options.label,
                 source_title=title or normalized_url,
             )
+            self._stage(job)
             self.jobs[job_id] = job
             self._pending.append(job_id)
 
@@ -217,6 +239,26 @@ class JobManager:
                 output_dir,
                 source_title=original.source_title,
             )
+
+    @staticmethod
+    def _stage(job: Job) -> None:
+        """Create the job's temporary folder with the instructions for the worker."""
+        job.temp_dir.mkdir(parents=True, exist_ok=False)
+        config = build_worker_config(
+            url=job.url,
+            options=job.options,
+            output_dir=job.output_dir,
+            temp_dir=job.temp_dir,
+        )
+        try:
+            (job.temp_dir / "job.json").write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            shutil.rmtree(job.temp_dir, ignore_errors=True)
+            raise
+
+    def has_active(self) -> bool:
+        with self.lock:
+            return bool(self._running) or any(job.status in ACTIVE_STATES for job in self.jobs.values())
 
     def get(self, job_id: str) -> Job:
         with self.lock:
@@ -305,35 +347,36 @@ class JobManager:
                 if job is None:
                     return
 
-                command = [sys.executable, str(self.worker_path), "--job-file", str(job.temp_dir / "job.json")]
                 self._running.add(job.id)
-                job.status = "downloading"
                 try:
-                    process = self.popen_factory(
-                        command,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        bufsize=1,
-                        creationflags=_worker_creation_flags(),
-                        start_new_session=os.name != "nt",
-                        env=_utf8_subprocess_env(),
-                    )
+                    self._launch(job)
                 except OSError:
                     self._running.discard(job.id)
                     job.status = "failed"
                     job.error = "다운로드 엔진을 실행하지 못했습니다."
                     failed_job = job
                 else:
-                    job.process = process
                     monitor = threading.Thread(target=self._monitor, args=(job,), daemon=True)
             if failed_job:
                 self._cleanup(failed_job)
                 continue
             if monitor:
                 monitor.start()
+
+    def _launch(self, job: Job) -> None:
+        job.status = "downloading"
+        job.process = self.popen_factory(
+            [sys.executable, str(self.worker_path), "--job-file", str(job.temp_dir / "job.json")],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+            creationflags=_worker_creation_flags(),
+            start_new_session=os.name != "nt",
+            env=_utf8_subprocess_env(),
+        )
 
     @staticmethod
     def _terminate_process_tree(process: subprocess.Popen[str]) -> None:
@@ -373,17 +416,9 @@ class JobManager:
             self._cleanup(job)
             self._dispatch()
             return
-        try:
-            for line in process.stdout:
-                try:
-                    payload = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(payload, dict):
-                    self._apply_event(job, payload)
-        finally:
-            process.stdout.close()
-        return_code = process.wait()
+        return_code = self._follow(job, process)
+        if self._relaunch_with_new_engine(job):
+            return_code = self._follow(job, job.process)
         with self.lock:
             if job.cancel_requested:
                 job.status = "cancelled"
@@ -395,9 +430,49 @@ class JobManager:
                     if return_code
                     else "완료된 파일을 확인하지 못했습니다."
                 )
+                if not job.failed_engine:
+                    job.engine = None  # The last failure has nothing to do with yt-dlp's version.
             self._running.discard(job.id)
         self._cleanup(job)
         self._dispatch()
+
+    def _follow(self, job: Job, process: subprocess.Popen[str]) -> int:
+        try:
+            for line in process.stdout:
+                try:
+                    payload = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(payload, dict):
+                    self._apply_event(job, payload)
+        finally:
+            process.stdout.close()
+        return process.wait()
+
+    def _relaunch_with_new_engine(self, job: Job) -> bool:
+        """After a failure, start the job once more if there is a newer yt-dlp."""
+        with self.lock:
+            used = job.failed_engine
+            if not used or not self.update_engine or job.cancel_requested or job.status in FINAL_STATES:
+                return False
+            job.status = "updating"
+            job.speed = job.eta = None
+        state = self.update_engine()
+        with self.lock:
+            job.engine = state
+            if job.cancel_requested or not is_newer(state.version, used):
+                return False
+            first_error, job.error = job.error, None
+            job.failed_engine = None
+            job.percent = 0
+            try:
+                shutil.rmtree(job.temp_dir, ignore_errors=True)
+                self._stage(job)
+                self._launch(job)
+            except OSError:
+                job.error = first_error
+                return False
+            return True
 
     def _apply_event(self, job: Job, payload: dict[str, object]) -> None:
         event = payload.get("event")
@@ -430,6 +505,7 @@ class JobManager:
                 job.error = None
             elif event == "error":
                 job.error = friendly_error(payload.get("message"))
+                job.failed_engine = str(payload.get("engine") or "") or None
 
     def _cleanup(self, job: Job) -> None:
         staging_root = job.output_dir / STAGING_DIR

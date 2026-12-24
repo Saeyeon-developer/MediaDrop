@@ -10,7 +10,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-from core import STAGING_DIR, UserError, friendly_error, media_platform, normalize_media_url
+import engine
+from core import STAGING_DIR, UserError, friendly_error, may_be_outdated, media_platform, normalize_media_url
 
 
 def emit(event: str, **payload: object) -> None:
@@ -19,12 +20,25 @@ def emit(event: str, **payload: object) -> None:
     print(json.dumps({"event": event, **payload}, ensure_ascii=True), flush=True)
 
 
+def emit_failure(error: Exception) -> None:
+    # The version lets the caller judge whether an update is worth another try.
+    details = {"engine": engine.current_version()} if may_be_outdated(error) else {}
+    emit("error", message=friendly_error(error), **details)
+
+
 class QuietLogger:
+    """Keep yt-dlp silent, but remember when it could not see every quality."""
+
+    def __init__(self) -> None:
+        self.limited: str | None = None
+
     def debug(self, message: str) -> None:
         return None
 
     def warning(self, message: str) -> None:
-        return None
+        if "formats may be missing" in message:
+            runtime = "No supported JavaScript runtime" in message
+            self.limited = "runtime" if runtime else self.limited or "formats"
 
     def error(self, message: str) -> None:
         return None
@@ -38,7 +52,12 @@ def _require_yt_dlp():
     return yt_dlp
 
 
-def _extraction_options() -> dict[str, object]:
+# YouTube hides some formats behind JavaScript challenges. yt-dlp solves them with
+# whichever of these programs is installed.
+JS_RUNTIMES = {"deno": {}, "node": {}}
+
+
+def _extraction_options(logger: QuietLogger | None = None) -> dict[str, object]:
     return {
         "quiet": True,
         "no_warnings": True,
@@ -47,7 +66,8 @@ def _extraction_options() -> dict[str, object]:
         "allowed_extractors": ["youtube$", "instagram$", "tiktok$", "vm\\.tiktok$", "twitter$"],
         "format": "bv*+ba/bv*/ba/b",
         "socket_timeout": 20,
-        "logger": QuietLogger(),
+        "js_runtimes": JS_RUNTIMES,
+        "logger": logger or QuietLogger(),
     }
 
 
@@ -186,16 +206,17 @@ def inspect_video(url: str) -> int:
             emit("inspected", video={**items[0], "items": items})
             return 0
         yt_dlp = _require_yt_dlp()
-        with yt_dlp.YoutubeDL(_extraction_options()) as downloader:
+        logger = QuietLogger()
+        with yt_dlp.YoutubeDL(_extraction_options(logger)) as downloader:
             info = downloader.extract_info(url, download=False)
         entries = _media_entries(info)
         for _, entry in entries:
             _validate_media(entry)
         items = [_media_summary(entry, url, index) for index, entry in entries]
-        emit("inspected", video={**items[0], "items": items})
+        emit("inspected", video={**items[0], "items": items, "limited": logger.limited})
         return 0
     except Exception as error:
-        emit("error", message=friendly_error(error))
+        emit_failure(error)
         return 1
 
 
@@ -298,6 +319,7 @@ def download(config_path: Path) -> int:
         "overwrites": False,
         "continuedl": True,
         "socket_timeout": 20,
+        "js_runtimes": JS_RUNTIMES,
         "logger": QuietLogger(),
         "progress_hooks": [progress_hook],
         "postprocessor_hooks": [postprocessor_hook],
@@ -335,7 +357,7 @@ def download(config_path: Path) -> int:
         )
         return 0
     except Exception as error:
-        emit("error", message=friendly_error(error))
+        emit_failure(error)
         return 1
     finally:
         _safe_cleanup(temp_dir, output_dir)
@@ -390,7 +412,7 @@ def _download_image(config: dict[str, str], temp_dir: Path, output_dir: Path) ->
         emit("complete", outputPath=str(destination), outputName=destination.name, alreadyExisted=already_existed)
         return 0
     except Exception as error:
-        emit("error", message=friendly_error(error))
+        emit_failure(error)
         return 1
     finally:
         _safe_cleanup(temp_dir, output_dir)
@@ -402,6 +424,7 @@ def main() -> int:
     group.add_argument("--inspect")
     group.add_argument("--job-file", type=Path)
     args = parser.parse_args()
+    engine.activate()
     if args.inspect:
         return inspect_video(args.inspect)
     return download(args.job_file.resolve())

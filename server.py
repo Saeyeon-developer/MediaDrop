@@ -7,12 +7,16 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import webbrowser
+from contextlib import contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+from urllib.request import ProxyHandler, build_opener
 
+import engine
 from core import (
     UserError,
     default_download_dir,
@@ -21,21 +25,68 @@ from core import (
     parse_download_options,
     validate_output_dir,
 )
-from jobs import DuplicateJobError, JobManager, inspect_with_worker
+from jobs import DuplicateJobError, EngineError, JobManager, inspect_with_worker
 
 
 ROOT = Path(__file__).resolve().parent
 STATIC_DIR = ROOT / "static"
 WORKER_PATH = ROOT / "worker.py"
 MAX_BODY = 64 * 1024
+APP_NAME = "MediaDrop"
+
+
+class AlreadyRunning(Exception):
+    def __init__(self, port: int):
+        super().__init__(port)
+        self.port = port
 
 
 class LocalDownloaderServer(ThreadingHTTPServer):
     daemon_threads = True
+    # On Windows this option would let two servers share one port.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, address: tuple[str, int], manager: JobManager):
         super().__init__(address, LocalRequestHandler)
         self.manager = manager
+        self._use = threading.Lock()
+        self._open_pages = 0
+        self._inspections = 0
+        self._last_use = time.monotonic()
+
+    def touch(self) -> None:
+        with self._use:
+            self._last_use = time.monotonic()
+
+    @contextmanager
+    def in_use(self, counter: str):
+        with self._use:
+            setattr(self, counter, getattr(self, counter) + 1)
+        try:
+            yield
+        finally:
+            with self._use:
+                setattr(self, counter, getattr(self, counter) - 1)
+                self._last_use = time.monotonic()
+
+    def stop_when_unused(self, *, first_wait: float | None = 120, wait: float = 6) -> None:
+        """Stop once every tab is closed and every download done. Reloading a tab is fine.
+
+        first_wait limits the time until the first tab connects. None waits forever.
+        """
+        seen = False
+        while True:
+            time.sleep(0.25)
+            if self.manager.has_active():
+                self.touch()
+            with self._use:
+                seen = seen or self._open_pages > 0
+                limit = wait if seen else first_wait
+                unused = time.monotonic() - self._last_use
+                if self._open_pages or self._inspections or limit is None or unused < limit:
+                    continue
+            self.shutdown()
+            return
 
 
 class LocalRequestHandler(BaseHTTPRequestHandler):
@@ -58,10 +109,15 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if not self._trusted_request():
             return self._json_error("허용되지 않은 요청입니다.", HTTPStatus.FORBIDDEN)
+        self.server.touch()
         parsed = urlparse(self.path)
+        if parsed.path == "/api/alive":
+            return self._stay_connected()
         if parsed.path == "/api/defaults":
             return self._send_json(
                 {
+                    "app": APP_NAME,
+                    "engineVersion": engine.current_version(),
                     "outputDir": str(default_download_dir()),
                     "ffmpegAvailable": bool(self._find_ffmpeg()),
                 }
@@ -92,7 +148,8 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
                 return self._send_json(self.server.manager.public(job), HTTPStatus.ACCEPTED)
             if self.path == "/api/inspect":
                 url = normalize_media_url(body.get("url"))
-                video = inspect_with_worker(url, WORKER_PATH)
+                with self.server.in_use("_inspections"):
+                    video = inspect_with_worker(url, WORKER_PATH, update_engine=self.server.manager.update_engine)
                 return self._send_json({"video": video})
             if self.path == "/api/jobs":
                 url = normalize_media_url(body.get("url"))
@@ -116,6 +173,8 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
             return self._json_error("요청 경로를 찾을 수 없습니다.", HTTPStatus.NOT_FOUND)
         except DuplicateJobError as error:
             return self._json_error(str(error), HTTPStatus.CONFLICT)
+        except EngineError as error:
+            return self._send_json({"error": str(error), "engine": error.engine.public()}, HTTPStatus.BAD_REQUEST)
         except UserError as error:
             return self._json_error(str(error), HTTPStatus.BAD_REQUEST)
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -134,6 +193,21 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(self.server.manager.public(job))
         except UserError as error:
             return self._json_error(str(error), HTTPStatus.NOT_FOUND)
+
+    def _stay_connected(self) -> None:
+        """A connection that lasts as long as the tab. When it breaks, the tab is closed."""
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        with self.server.in_use("_open_pages"):
+            try:
+                while True:
+                    self.wfile.write(b": alive\n\n")
+                    self.wfile.flush()
+                    time.sleep(1)
+            except OSError:
+                return
 
     def _trusted_request(self) -> bool:
         host_header = self.headers.get("Host", "")
@@ -215,14 +289,25 @@ class LocalRequestHandler(BaseHTTPRequestHandler):
             subprocess.Popen(["xdg-open", str(path)])
 
 
+def is_mediadrop(port: int) -> bool:
+    try:
+        direct = build_opener(ProxyHandler({}))
+        with direct.open(f"http://127.0.0.1:{port}/api/defaults", timeout=2) as response:
+            return json.load(response).get("app") == APP_NAME
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def create_server(port: int = 8765) -> LocalDownloaderServer:
-    manager = JobManager(WORKER_PATH)
+    manager = JobManager(WORKER_PATH, update_engine=engine.update)
     last_error: OSError | None = None
     ports = [port] if port == 0 else range(port, port + 10)
     for candidate in ports:
         try:
             return LocalDownloaderServer(("127.0.0.1", candidate), manager)
         except OSError as error:
+            if is_mediadrop(candidate):
+                raise AlreadyRunning(candidate) from None
             last_error = error
     raise RuntimeError("사용 가능한 로컬 포트를 찾지 못했습니다.") from last_error
 
@@ -232,12 +317,25 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
-    server = create_server(args.port)
+    try:
+        server = create_server(args.port)
+    except AlreadyRunning as running:
+        url = f"http://127.0.0.1:{running.port}"
+        print(f"MediaDrop이 이미 실행 중입니다: {url}", flush=True)
+        if not args.no_browser:
+            webbrowser.open(url)
+        return 0
     url = f"http://127.0.0.1:{server.server_port}"
     print(f"MediaDrop: {url}", flush=True)
-    print("종료하려면 이 창에서 Ctrl+C를 누르세요.", flush=True)
+    print("브라우저 탭을 닫으면 진행 중인 다운로드를 마친 뒤 종료됩니다.", flush=True)
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+    threading.Thread(target=engine.update, daemon=True).start()
+    threading.Thread(
+        target=server.stop_when_unused,
+        kwargs={"first_wait": None if args.no_browser else 120},
+        daemon=True,
+    ).start()
     try:
         server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:
